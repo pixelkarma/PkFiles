@@ -34,9 +34,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -59,7 +60,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -110,6 +110,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.nio.file.Path
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModelProvider
 import java.text.DateFormat
@@ -201,16 +202,17 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
     val context = LocalContext.current
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val keyboardFocus = remember { FocusRequester() }
-    val filterFocus = remember { FocusRequester() }
     val snackbars = remember { SnackbarHostState() }
     var menu by remember { mutableStateOf<Menu?>(null) }
     var request by remember { mutableStateOf<Request?>(null) }
     var preview by remember { mutableStateOf<ReadyPreview?>(null) }
     var previewTarget by remember { mutableStateOf<FileEntry?>(null) }
     var shortcutFolder by rememberSaveable { mutableStateOf<String?>(null) }
-    var searching by rememberSaveable { mutableStateOf(false) }
+    var searchSide by rememberSaveable { mutableStateOf<Side?>(null) }
     val active = model.active
     val pane = model.pane(active)
+    val locations = remember(model.hasAccess) { model.locations() }
+    fun folderName(path: Path) = locations.firstOrNull { it.path == path }?.label ?: (path.fileName?.toString() ?: "/")
     val visible = remember(pane.entries, pane.query, pane.sort, pane.descending, model.showHidden) {
         pane.visible(model.showHidden)
     }
@@ -236,8 +238,8 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
         }
     }
 
-    BackHandler(pane.selected.isNotEmpty() || pane.query.isNotEmpty() || pane.history.isNotEmpty() || searching) {
-        if (!model.back()) searching = false
+    BackHandler(pane.selected.isNotEmpty() || pane.query.isNotEmpty() || pane.history.isNotEmpty()) {
+        model.back()
     }
     val notice = model.notice
     LaunchedEffect(notice) {
@@ -254,16 +256,18 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
         previewTarget = null
     }
 
-    LaunchedEffect(searching) {
-        if (searching) filterFocus.requestFocus() else keyboardFocus.requestFocus()
+    LaunchedEffect(searchSide) {
+        if (searchSide == null) keyboardFocus.requestFocus()
     }
 
     BoxWithConstraints(
         Modifier.fillMaxSize().background(colors.background).windowInsetsPadding(WindowInsets.safeDrawing)
             .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown || request != null || preview != null) return@onPreviewKeyEvent false
+                if (event.type != KeyEventType.KeyDown || request != null || preview != null || searchSide != null) {
+                    return@onPreviewKeyEvent false
+                }
                 when {
-                    event.key == Key.Tab && !searching -> { feedback(); model.focus(active.other) }
+                    event.key == Key.Tab -> { feedback(); model.focus(active.other) }
                     event.key == Key.F2 -> openRequest(FileAction.Rename)
                     event.key == Key.F5 -> openRequest(FileAction.Copy)
                     event.key == Key.F6 -> openRequest(FileAction.Move)
@@ -272,8 +276,8 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
                     event.key == Key.F3 && selected.singleOrNull()?.regular == true -> previewTarget = selected.single()
                     event.isCtrlPressed && event.key == Key.L -> openRequest(FileAction.GoTo)
                     event.isCtrlPressed && event.key == Key.R -> model.refresh()
-                    event.isCtrlPressed && event.key == Key.F -> searching = true
-                    event.isCtrlPressed && event.key == Key.A && !searching -> model.selectAll(active)
+                    event.isCtrlPressed && event.key == Key.F -> searchSide = active
+                    event.isCtrlPressed && event.key == Key.A -> model.selectAll(active)
                     else -> return@onPreviewKeyEvent false
                 }
                 true
@@ -282,7 +286,6 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
         val dual = maxWidth >= 760.dp || (landscape && maxWidth >= 460.dp)
         val compactBar = maxWidth < 460.dp
         val inlineLocations = dual && maxWidth >= 700.dp
-        val locations = remember(model.hasAccess) { model.locations() }
         val shortcuts = model.shortcuts
         Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
             Row(Modifier.fillMaxWidth().height(if (dual) 46.dp else 50.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -298,7 +301,7 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
                         }
                     }
                 }
-                if (inlineLocations && !searching && shortcuts.isNotEmpty()) {
+                if (inlineLocations && shortcuts.isNotEmpty()) {
                     Row(Modifier.weight(1f).padding(horizontal = 9.dp).horizontalScroll(rememberScrollState())) {
                         shortcuts.forEach { shortcut ->
                             TextButton(onClick = { feedback(); model.go(active, shortcut.path) },
@@ -309,12 +312,12 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
                         }
                     }
                 } else Spacer(Modifier.weight(1f))
-                if (!model.hasAccess) GlyphButton(Icons.Default.Lock, "Enable all-files access", requestAccess)
-                GlyphButton(if (searching) Icons.Default.Close else Icons.Default.Search,
-                    if (searching) "Close filter" else "Filter this folder") {
-                    if (searching) model.filter(active, "")
-                    searching = !searching
-                }
+                if (!model.hasAccess) GlyphButton(Icons.Default.Lock, "Enable all-files access", onClick = requestAccess)
+                GlyphButton(
+                    Icons.Default.Search,
+                    if (pane.query.isBlank()) "Search this folder" else "Search this folder, filter active",
+                    tint = if (pane.query.isBlank()) colors.onSurfaceVariant else colors.primary,
+                ) { searchSide = active }
                 Box {
                     GlyphButton(Icons.Default.Add, "Create") { menu = Menu.New }
                     DropdownMenu(menu == Menu.New, { menu = null }) {
@@ -341,16 +344,10 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
                             onClick = { menu = null; model.clearSelection(active); feedback() })
                     }
                 }
-                GlyphButton(Icons.Default.Settings, "Settings", openSettings)
+                GlyphButton(Icons.Default.Settings, "Settings", onClick = openSettings)
             }
 
-            if (searching) {
-                OutlinedTextField(
-                    value = pane.query, onValueChange = { model.filter(active, it) },
-                    placeholder = { Text("Filter ${active.label.lowercase()} pane") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp).focusRequester(filterFocus),
-                )
-            } else if (!inlineLocations && shortcuts.isNotEmpty()) {
+            if (!inlineLocations && shortcuts.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     shortcuts.forEach { place ->
@@ -366,7 +363,7 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
                 Row(Modifier.fillMaxWidth().padding(bottom = 5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Side.entries.forEach { side ->
                         val path = model.pane(side).directory
-                        val name = locations.firstOrNull { it.path == path }?.label ?: (path.fileName?.toString() ?: "/")
+                        val name = folderName(path)
                         val current = side == active
                         Surface(
                             modifier = Modifier.weight(1f).semantics { this.selected = current },
@@ -427,9 +424,10 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
                 horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (!compactBar) {
-                    Text(if (selected.isEmpty()) "${active.label} pane" else "${selected.size} selected",
-                        Modifier.padding(start = 4.dp, end = 5.dp), color = if (selected.isEmpty()) colors.onSurfaceVariant else colors.primary,
-                        style = MaterialTheme.typography.labelMedium)
+                    Text(if (selected.isEmpty()) folderName(pane.directory) else "${selected.size} selected",
+                        Modifier.widthIn(max = 120.dp).padding(start = 4.dp, end = 5.dp),
+                        color = if (selected.isEmpty()) colors.onSurfaceVariant else colors.primary,
+                        style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (selected.isNotEmpty()) GlyphButton(Icons.Default.Close, "Clear selection") {
                         model.clearSelection(active)
                     }
@@ -451,6 +449,14 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
             }
         }
         SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp))
+    }
+
+    searchSide?.let { side ->
+        val folder = model.pane(side)
+        FolderSearchDialog(folder.directory, folder.query, close = { searchSide = null }) { query ->
+            model.filter(side, query)
+            searchSide = null
+        }
     }
 
     shortcutFolder?.let { folder ->
@@ -523,10 +529,14 @@ private fun FileMenuItems(
 }
 
 @Composable
-internal fun GlyphButton(icon: ImageVector, label: String, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
+internal fun GlyphButton(
+    icon: ImageVector,
+    label: String,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    onClick: () -> Unit,
+) {
     IconButton(onClick = onClick, modifier = Modifier.size(42.dp)) {
-        Icon(icon, label, Modifier.size(19.dp), tint = colors.onSurfaceVariant)
+        Icon(icon, label, Modifier.size(19.dp), tint = tint)
     }
 }
 
@@ -561,7 +571,7 @@ private fun FilePane(
         color = colors.surface, shape = shape) {
         Column {
             Row(Modifier.fillMaxWidth().background(colors.surfaceVariant).height(if (dense) 44.dp else 49.dp), verticalAlignment = Alignment.CenterVertically) {
-                GlyphButton(Icons.Default.KeyboardArrowUp, "Parent folder in ${side.label.lowercase()} pane", up)
+                GlyphButton(Icons.Default.KeyboardArrowUp, "Parent folder of ${pane.directory}", onClick = up)
                 Box(
                     Modifier.weight(1f).fillMaxHeight().clickable(onClickLabel = "Go to path", onClick = path),
                     contentAlignment = Alignment.CenterStart,
@@ -579,7 +589,7 @@ private fun FilePane(
                     )
                 }
                 Box {
-                    GlyphButton(Icons.AutoMirrored.Filled.List, "Sort ${side.label.lowercase()} pane") { focus(); sorting = true }
+                    GlyphButton(Icons.AutoMirrored.Filled.List, "Sort ${pane.directory}") { focus(); sorting = true }
                     DropdownMenu(sorting, { sorting = false }) {
                         SortBy.entries.forEach { value ->
                             val order = if (value == pane.sort) if (pane.descending) " ↓" else " ↑" else ""
@@ -613,8 +623,9 @@ private fun FilePane(
                 }
                 key(pane.directory) {
                     LazyColumn(Modifier.fillMaxSize()) {
-                        items(visible, key = { it.path.toString() }) { entry ->
+                        itemsIndexed(visible, key = { _, entry -> entry.path.toString() }) { index, entry ->
                             EntryRow(entry, entry.path in selectedPaths, pane.sort == SortBy.Modified, dense,
+                                striped = index % 2 == 1,
                                 openFolder = { openFolder(entry) }, toggle = { toggle(entry) },
                                 contextMenu = { close -> contextMenu(entry, close) })
                         }
@@ -623,7 +634,8 @@ private fun FilePane(
             }
             HorizontalDivider(color = colors.outlineVariant)
             val skipped = if (pane.skipped == 0) "" else " · ${pane.skipped} unavailable"
-            val summary = if (pane.selected.isEmpty()) "${visible.size} items$skipped"
+            val itemLabel = if (pane.query.isBlank()) "items" else "matches"
+            val summary = if (pane.selected.isEmpty()) "${visible.size} $itemLabel$skipped"
                 else "${pane.selected.size} selected / ${visible.size}$skipped"
             Row(
                 Modifier.fillMaxWidth().background(colors.surfaceVariant).clickable(onClick = focus)
@@ -632,11 +644,13 @@ private fun FilePane(
             ) {
                 Text(summary, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     color = if (pane.selected.isEmpty()) colors.onSurfaceVariant else colors.primary, style = MaterialTheme.typography.labelSmall)
-                Spacer(Modifier.width(8.dp))
-                val total = if (pane.error != null || (pane.loading && pane.entries.isEmpty())) "—" else formatBytes(fileBytes)
-                Text(total, color = colors.onSurface, maxLines = 1,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier.semantics { contentDescription = "Folder file total $total" })
+                if (pane.error == null && fileBytes != null) {
+                    val total = formatBytes(fileBytes)
+                    Text(total, color = colors.onSurface, maxLines = 1,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.padding(start = 8.dp)
+                            .semantics { contentDescription = "Folder file total $total" })
+                }
             }
         }
     }
@@ -644,7 +658,7 @@ private fun FilePane(
 
 @Composable
 private fun EntryRow(
-    entry: FileEntry, selected: Boolean, byDate: Boolean, dense: Boolean,
+    entry: FileEntry, selected: Boolean, byDate: Boolean, dense: Boolean, striped: Boolean,
     openFolder: () -> Unit, toggle: () -> Unit, contextMenu: @Composable (() -> Unit) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -657,10 +671,15 @@ private fun EntryRow(
         else -> colors.onSurfaceVariant
     }
     val rowHeight = if (dense) 36.dp else 40.dp
+    val background = when {
+        selected -> colors.primaryContainer
+        striped -> colors.onSurface.copy(alpha = .035f)
+        else -> Color.Transparent
+    }
     Box {
         Row(
             Modifier.fillMaxWidth().heightIn(min = rowHeight)
-                .background(if (selected) colors.primaryContainer else Color.Transparent)
+                .background(background)
                 .semantics {
                     this.selected = selected
                     toggleableState = ToggleableState(selected)
@@ -692,11 +711,16 @@ private fun EntryRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.width(6.dp))
             val metadata = remember(entry, byDate) {
-                if (byDate && entry.modified != 0L) DateFormat.getDateInstance(DateFormat.SHORT).format(Date(entry.modified))
-                else if (entry.regular) formatBytes(entry.size) else "—"
+                when {
+                    byDate && entry.modified != 0L -> DateFormat.getDateInstance(DateFormat.SHORT).format(Date(entry.modified))
+                    !byDate && entry.regular -> formatBytes(entry.size)
+                    else -> null
+                }
             }
-            Text(metadata, color = colors.onSurfaceVariant,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), maxLines = 1)
+            if (metadata != null) {
+                Text(metadata, color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace), maxLines = 1)
+            }
             when {
                 !entry.accessible -> Box(Modifier.size(rowHeight), contentAlignment = Alignment.Center) {
                     Icon(Icons.Default.Lock, "Access restricted", Modifier.size(16.dp), tint = colors.onSurfaceVariant)

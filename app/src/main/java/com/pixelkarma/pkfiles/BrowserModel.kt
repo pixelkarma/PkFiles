@@ -62,8 +62,25 @@ internal data class Pane(
     val error: String? = null,
     val skipped: Int = 0,
 ) {
-    val fileBytes: Long
-        get() = entries.sumOf { if (it.regular && !it.symbolicLink) it.size else 0L }
+    val fileBytes: Long?
+        get() {
+            var bytes: Long? = null
+            for (entry in entries) {
+                if (entry.regular && !entry.symbolicLink) bytes = (bytes ?: 0L) + entry.size
+            }
+            return bytes
+        }
+
+    fun togglingSelection(path: Path): Pane {
+        val updated = selected.toMutableSet()
+        if (!updated.add(path)) updated.remove(path)
+        return copy(selected = updated)
+    }
+
+    fun navigatingTo(target: Path): Pane = copy(
+        directory = target, history = (history + listOf(directory)).takeLast(80),
+        entries = emptyList(), selected = emptySet(), query = "", error = null, skipped = 0, loading = true,
+    )
 
     fun visible(showHidden: Boolean): List<FileEntry> {
         val byName = compareBy<FileEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.name }.thenBy { it.name }
@@ -150,8 +167,7 @@ internal class BrowserModel(application: Application) : AndroidViewModel(applica
             load(side)
             return
         }
-        set(side, current.copy(directory = target, history = (current.history + current.directory).takeLast(80),
-            entries = emptyList(), selected = emptySet(), query = "", error = null, skipped = 0, loading = true))
+        set(side, current.navigatingTo(target))
         persistDirectory(side)
         load(side)
     }
@@ -188,9 +204,7 @@ internal class BrowserModel(application: Application) : AndroidViewModel(applica
 
     fun toggle(side: Side, path: Path) {
         focus(side)
-        val current = pane(side)
-        val updated = if (path in current.selected) current.selected - path else current.selected + path
-        set(side, current.copy(selected = updated))
+        set(side, pane(side).togglingSelection(path))
     }
 
     fun clearSelection(side: Side) = set(side, pane(side).copy(selected = emptySet()))

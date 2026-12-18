@@ -318,7 +318,7 @@ private fun SettingsPage(
     ) {
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 10.dp)) {
             Row(Modifier.fillMaxWidth().height(50.dp), verticalAlignment = Alignment.CenterVertically) {
-                GlyphButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", back)
+                GlyphButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = back)
                 Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 action()
             }
