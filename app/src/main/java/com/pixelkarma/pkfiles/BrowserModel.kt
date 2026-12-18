@@ -138,6 +138,7 @@ internal class BrowserModel(application: Application) : AndroidViewModel(applica
         private set
     var notice by mutableStateOf<Notice?>(null)
         private set
+    var fileInfo by mutableStateOf<FileInfoTarget?>(null)
     var checksum by mutableStateOf<Pair<String, String>?>(null)
         private set
 

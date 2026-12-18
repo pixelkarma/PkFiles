@@ -31,8 +31,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.nio.file.Path
-import java.text.DateFormat
-import java.util.Date
 
 internal enum class FileAction(val label: String) {
     GoTo("Go to path"),
@@ -46,7 +44,6 @@ internal enum class FileAction(val label: String) {
     Extract("Extract"),
     Split("Split file"),
     Join("Join parts"),
-    Details("Properties"),
     Checksum("SHA-256");
 
     fun available(selection: List<FileEntry>): Boolean {
@@ -55,7 +52,6 @@ internal enum class FileAction(val label: String) {
             GoTo, NewFolder, NewFile -> true
             Copy, Move, Compress -> selection.isNotEmpty() && selection.none { !it.accessible || it.symbolicLink || (!it.directory && !it.regular) }
             Rename, Delete -> selection.isNotEmpty()
-            Details -> item != null
             Extract -> item?.regular == true && item.accessible && archiveFormat(item.name) != null
             Split -> item?.regular == true && item.accessible && !item.symbolicLink
             Join -> item?.directory == true && item.accessible && !item.symbolicLink && item.name.endsWith(".parts")
@@ -170,7 +166,6 @@ internal fun OperationDialog(request: Request, model: BrowserModel, onClose: () 
                 }
             }
         }
-        FileAction.Details -> PropertiesDialog(requireNotNull(entry), onClose)
         FileAction.Checksum -> {
             val file = requireNotNull(entry)
             LaunchedHash(model, file.path, onClose)
@@ -323,31 +318,6 @@ private fun Input(
 ) {
     OutlinedTextField(value, change, modifier.fillMaxWidth(), singleLine = true, label = { Text(label) },
         keyboardOptions = KeyboardOptions(keyboardType = if (numeric) KeyboardType.Number else KeyboardType.Text))
-}
-
-@Composable
-private fun PropertiesDialog(entry: FileEntry, close: () -> Unit) {
-    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
-    AlertDialog(
-        onDismissRequest = close,
-        title = { Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(entry.path.toString(), fontFamily = FontFamily.Monospace)
-                Text(when {
-                    entry.symbolicLink -> "Symbolic link"
-                    entry.directory -> "Folder"
-                    entry.regular -> "${mimeType(entry.name)}  ·  ${entry.size} bytes"
-                    else -> "Special file"
-                })
-                Text("Modified  ·  ${DateFormat.getDateTimeInstance().format(Date(entry.modified))}")
-            }
-        },
-        confirmButton = { TextButton(onClick = close) { Text("Done") } },
-        dismissButton = { TextButton(onClick = {
-            clipboard.setPrimaryClip(ClipData.newPlainText("File path", entry.path.toString()))
-        }) { Text("Copy path") } },
-    )
 }
 
 @Composable

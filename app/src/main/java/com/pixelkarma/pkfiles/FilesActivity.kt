@@ -69,7 +69,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -205,8 +204,8 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
     val snackbars = remember { SnackbarHostState() }
     var menu by remember { mutableStateOf<Menu?>(null) }
     var request by remember { mutableStateOf<Request?>(null) }
-    var preview by remember { mutableStateOf<ReadyPreview?>(null) }
-    var previewTarget by remember { mutableStateOf<FileEntry?>(null) }
+    val info = model.fileInfo
+    val browserState = rememberSaveableStateHolder()
     var shortcutFolder by rememberSaveable { mutableStateOf<String?>(null) }
     var searchSide by rememberSaveable { mutableStateOf<Side?>(null) }
     val active = model.active
@@ -238,7 +237,7 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
         }
     }
 
-    BackHandler(pane.selected.isNotEmpty() || pane.query.isNotEmpty() || pane.history.isNotEmpty()) {
+    BackHandler(info == null && (pane.selected.isNotEmpty() || pane.query.isNotEmpty() || pane.history.isNotEmpty())) {
         model.back()
     }
     val notice = model.notice
@@ -250,187 +249,196 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
         }
     }
 
-    LaunchedEffect(previewTarget) {
-        val entry = previewTarget ?: return@LaunchedEffect
-        preview = loadPreview(entry)
-        previewTarget = null
-    }
-
-    LaunchedEffect(searchSide) {
-        if (searchSide == null) keyboardFocus.requestFocus()
-    }
-
-    BoxWithConstraints(
-        Modifier.fillMaxSize().background(colors.background).windowInsetsPadding(WindowInsets.safeDrawing)
-            .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown || request != null || preview != null || searchSide != null) {
-                    return@onPreviewKeyEvent false
-                }
-                when {
-                    event.key == Key.Tab -> { feedback(); model.focus(active.other) }
-                    event.key == Key.F2 -> openRequest(FileAction.Rename)
-                    event.key == Key.F5 -> openRequest(FileAction.Copy)
-                    event.key == Key.F6 -> openRequest(FileAction.Move)
-                    event.key == Key.F7 -> openRequest(FileAction.NewFolder)
-                    event.key == Key.F8 -> openRequest(FileAction.Delete)
-                    event.key == Key.F3 && selected.singleOrNull()?.regular == true -> previewTarget = selected.single()
-                    event.isCtrlPressed && event.key == Key.L -> openRequest(FileAction.GoTo)
-                    event.isCtrlPressed && event.key == Key.R -> model.refresh()
-                    event.isCtrlPressed && event.key == Key.F -> searchSide = active
-                    event.isCtrlPressed && event.key == Key.A -> model.selectAll(active)
-                    else -> return@onPreviewKeyEvent false
-                }
-                true
-            }.focusRequester(keyboardFocus).focusable(),
-    ) {
-        val dual = maxWidth >= 760.dp || (landscape && maxWidth >= 460.dp)
-        val compactBar = maxWidth < 460.dp
-        val inlineLocations = dual && maxWidth >= 700.dp
-        val shortcuts = model.shortcuts
-        val openShortcut: (Shortcut) -> Unit = { shortcut ->
-            feedback()
-            if (pane.directory != shortcut.path) model.go(active, shortcut.path)
+    if (info != null) {
+        val close = { model.fileInfo = null }
+        BackHandler(onBack = close)
+        Box(Modifier.fillMaxSize()) {
+            FileInfoScreen(
+                target = info, idle = idle, hasAccess = model.hasAccess,
+                requestAccess = requestAccess, back = close, open = ::open,
+                openFolder = { entry -> close(); openFolder(info.side, entry) },
+                request = { action ->
+                    feedback()
+                    request = Request(action, info.directory, model.pane(info.side.other).directory, info.entries)
+                    close()
+                },
+            )
+            SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing))
         }
-        Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
-            Row(Modifier.fillMaxWidth().height(if (dual) 46.dp else 50.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    GlyphButton(Icons.Default.Home, "Locations") { menu = Menu.Places }
-                    DropdownMenu(menu == Menu.Places, { menu = null }) {
-                        model.locations().forEach { place ->
-                            DropdownMenuItem(text = { Text(place.label) }, onClick = {
-                                menu = null
-                                feedback()
-                                model.go(active, place.path)
-                            })
+        return
+    }
+
+    browserState.SaveableStateProvider("Browser panes") {
+        LaunchedEffect(searchSide) {
+            if (searchSide == null) keyboardFocus.requestFocus()
+        }
+        BoxWithConstraints(
+            Modifier.fillMaxSize().background(colors.background).windowInsetsPadding(WindowInsets.safeDrawing)
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown || request != null || searchSide != null) {
+                        return@onPreviewKeyEvent false
+                    }
+                    when {
+                        event.key == Key.Tab -> { feedback(); model.focus(active.other) }
+                        event.key == Key.F2 -> openRequest(FileAction.Rename)
+                        event.key == Key.F5 -> openRequest(FileAction.Copy)
+                        event.key == Key.F6 -> openRequest(FileAction.Move)
+                        event.key == Key.F7 -> openRequest(FileAction.NewFolder)
+                        event.key == Key.F8 -> openRequest(FileAction.Delete)
+                        event.key == Key.F3 && selected.isNotEmpty() -> model.fileInfo = FileInfoTarget(active, pane.directory, selected, selected.first().path)
+                        event.isCtrlPressed && event.key == Key.L -> openRequest(FileAction.GoTo)
+                        event.isCtrlPressed && event.key == Key.R -> model.refresh()
+                        event.isCtrlPressed && event.key == Key.F -> searchSide = active
+                        event.isCtrlPressed && event.key == Key.A -> model.selectAll(active)
+                        else -> return@onPreviewKeyEvent false
+                    }
+                    true
+                }.focusRequester(keyboardFocus).focusable(),
+        ) {
+            val dual = maxWidth >= 760.dp || (landscape && maxWidth >= 460.dp)
+            val compactBar = maxWidth < 460.dp
+            val inlineLocations = dual && maxWidth >= 700.dp
+            val shortcuts = model.shortcuts
+            val openShortcut: (Shortcut) -> Unit = { shortcut ->
+                feedback()
+                if (pane.directory != shortcut.path) model.go(active, shortcut.path)
+            }
+            Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
+                Row(Modifier.fillMaxWidth().height(if (dual) 46.dp else 50.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box {
+                        GlyphButton(Icons.Default.Home, "Locations") { menu = Menu.Places }
+                        DropdownMenu(menu == Menu.Places, { menu = null }) {
+                            model.locations().forEach { place ->
+                                DropdownMenuItem(text = { Text(place.label) }, onClick = {
+                                    menu = null
+                                    feedback()
+                                    model.go(active, place.path)
+                                })
+                            }
+                        }
+                    }
+                    if (inlineLocations && shortcuts.isNotEmpty()) {
+                        ShortcutButtons(shortcuts, openShortcut, Modifier.weight(1f).padding(horizontal = 9.dp))
+                    } else Spacer(Modifier.weight(1f))
+                    if (!model.hasAccess) GlyphButton(Icons.Default.Lock, "Enable all-files access", onClick = requestAccess)
+                    GlyphButton(
+                        Icons.Default.Search,
+                        if (pane.query.isBlank()) "Search this folder" else "Search this folder, filter active",
+                        tint = if (pane.query.isBlank()) colors.onSurfaceVariant else colors.primary,
+                    ) { searchSide = active }
+                    Box {
+                        GlyphButton(Icons.Default.Add, "Create") { menu = Menu.New }
+                        DropdownMenu(menu == Menu.New, { menu = null }) {
+                            ActionItem(FileAction.NewFolder) { menu = null; openRequest(it) }
+                            ActionItem(FileAction.NewFile) { menu = null; openRequest(it) }
+                        }
+                    }
+                    Box {
+                        GlyphButton(Icons.Default.MoreVert, "View options") { menu = Menu.Browser }
+                        DropdownMenu(menu == Menu.Browser, { menu = null }) {
+                            ActionItem(FileAction.GoTo) { menu = null; openRequest(it) }
+                            DropdownMenuItem(text = { Text("Refresh") }, onClick = { menu = null; model.refresh() })
+                            DropdownMenuItem(text = { Text("Add folder to Shortcuts") },
+                                enabled = shortcuts.none { it.path == pane.directory },
+                                onClick = {
+                                    menu = null
+                                    shortcutFolder = pane.directory.toString()
+                                    feedback()
+                                })
+                            HorizontalDivider()
+                            DropdownMenuItem(text = { Text("Select all visible") }, onClick = { menu = null; model.selectAll(active); feedback() })
+                            DropdownMenuItem(text = { Text("Invert selection") }, onClick = { menu = null; model.invert(active); feedback() })
+                            DropdownMenuItem(text = { Text("Clear selection") }, enabled = selected.isNotEmpty(),
+                                onClick = { menu = null; model.clearSelection(active); feedback() })
+                        }
+                    }
+                    GlyphButton(Icons.Default.Settings, "Settings", onClick = openSettings)
+                }
+
+                if (!inlineLocations && shortcuts.isNotEmpty()) {
+                    ShortcutButtons(shortcuts, openShortcut, Modifier.fillMaxWidth())
+                }
+
+                if (!dual) {
+                    Row(Modifier.fillMaxWidth().padding(bottom = 5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Side.entries.forEach { side ->
+                            val path = model.pane(side).directory
+                            NavigationButton(
+                                label = folderName(path),
+                                onClick = { feedback(); model.focus(side) },
+                                modifier = Modifier.weight(1f),
+                                selected = side == active,
+                            )
                         }
                     }
                 }
-                if (inlineLocations && shortcuts.isNotEmpty()) {
-                    ShortcutButtons(shortcuts, openShortcut, Modifier.weight(1f).padding(horizontal = 9.dp))
-                } else Spacer(Modifier.weight(1f))
-                if (!model.hasAccess) GlyphButton(Icons.Default.Lock, "Enable all-files access", onClick = requestAccess)
-                GlyphButton(
-                    Icons.Default.Search,
-                    if (pane.query.isBlank()) "Search this folder" else "Search this folder, filter active",
-                    tint = if (pane.query.isBlank()) colors.onSurfaceVariant else colors.primary,
-                ) { searchSide = active }
-                Box {
-                    GlyphButton(Icons.Default.Add, "Create") { menu = Menu.New }
-                    DropdownMenu(menu == Menu.New, { menu = null }) {
-                        ActionItem(FileAction.NewFolder) { menu = null; openRequest(it) }
-                        ActionItem(FileAction.NewFile) { menu = null; openRequest(it) }
-                    }
-                }
-                Box {
-                    GlyphButton(Icons.Default.MoreVert, "View options") { menu = Menu.Browser }
-                    DropdownMenu(menu == Menu.Browser, { menu = null }) {
-                        ActionItem(FileAction.GoTo) { menu = null; openRequest(it) }
-                        DropdownMenuItem(text = { Text("Refresh") }, onClick = { menu = null; model.refresh() })
-                        DropdownMenuItem(text = { Text("Add folder to Shortcuts") },
-                            enabled = shortcuts.none { it.path == pane.directory },
-                            onClick = {
-                                menu = null
-                                shortcutFolder = pane.directory.toString()
-                                feedback()
-                            })
-                        HorizontalDivider()
-                        DropdownMenuItem(text = { Text("Select all visible") }, onClick = { menu = null; model.selectAll(active); feedback() })
-                        DropdownMenuItem(text = { Text("Invert selection") }, onClick = { menu = null; model.invert(active); feedback() })
-                        DropdownMenuItem(text = { Text("Clear selection") }, enabled = selected.isNotEmpty(),
-                            onClick = { menu = null; model.clearSelection(active); feedback() })
-                    }
-                }
-                GlyphButton(Icons.Default.Settings, "Settings", onClick = openSettings)
-            }
 
-            if (!inlineLocations && shortcuts.isNotEmpty()) {
-                ShortcutButtons(shortcuts, openShortcut, Modifier.fillMaxWidth())
-            }
-
-            if (!dual) {
-                Row(Modifier.fillMaxWidth().padding(bottom = 5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Side.entries.forEach { side ->
-                        val path = model.pane(side).directory
-                        NavigationButton(
-                            label = folderName(path),
-                            onClick = { feedback(); model.focus(side) },
-                            modifier = Modifier.weight(1f),
-                            selected = side == active,
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    val sides = if (dual) Side.entries else listOf(active)
+                    for (side in sides) key(side) {
+                        val current = model.pane(side)
+                        FilePane(
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            side = side, active = active == side, pane = current, hidden = model.showHidden, dense = dual,
+                            focus = { model.focus(side) }, up = { feedback(); model.up(side) },
+                            path = {
+                                model.focus(side)
+                                if (idle) request = Request(FileAction.GoTo, current.directory, model.pane(side.other).directory)
+                            },
+                            sort = { feedback(); model.sort(side, it) },
+                            toggle = { feedback(); model.toggle(side, it.path) },
+                            openFolder = { openFolder(side, it) },
+                            getInfo = { entries, start ->
+                                model.fileInfo = FileInfoTarget(side, current.directory, entries, start.path)
+                            },
                         )
                     }
                 }
-            }
 
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                val sides = if (dual) Side.entries else listOf(active)
-                for (side in sides) key(side) {
-                    val current = model.pane(side)
-                    FilePane(
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        side = side, active = active == side, pane = current, hidden = model.showHidden, dense = dual,
-                        focus = { model.focus(side) }, up = { feedback(); model.up(side) },
-                        path = {
-                            model.focus(side)
-                            if (idle) request = Request(FileAction.GoTo, current.directory, model.pane(side.other).directory)
-                        },
-                        sort = { feedback(); model.sort(side, it) },
-                        toggle = { feedback(); model.toggle(side, it.path) },
-                        openFolder = { openFolder(side, it) },
-                        contextMenu = { entry, close ->
-                            val targets = if (entry.path in current.selected) {
-                                current.visible(model.showHidden).filter { it.path in current.selected }
-                            } else listOf(entry)
-                            FileMenuItems(targets, idle, close,
-                                preview = { preview = it }, open = ::open, folder = { openFolder(side, it) },
-                                request = { action ->
-                                    feedback()
-                                    request = Request(action, current.directory, model.pane(side.other).directory, targets)
-                                })
-                        },
-                    )
-                }
-            }
-
-            model.status?.let { status ->
-                LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 5.dp))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(listOf(status.label, status.detail).filter { it.isNotEmpty() }.joinToString(" · "),
-                        Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.labelMedium)
-                    if (status.cancellable) TextButton(onClick = model::cancel) { Text("Cancel") }
-                }
-            }
-
-            Row(
-                Modifier.fillMaxWidth().height(if (dual) 45.dp else 49.dp).horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (!compactBar) {
-                    Text(folderName(pane.directory),
-                        Modifier.widthIn(max = 120.dp).padding(start = 4.dp, end = 5.dp),
-                        color = colors.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (selected.isNotEmpty()) GlyphButton(Icons.Default.Close, "Clear selection") {
-                        model.clearSelection(active)
+                model.status?.let { status ->
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 5.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(listOf(status.label, status.detail).filter { it.isNotEmpty() }.joinToString(" · "),
+                            Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelMedium)
+                        if (status.cancellable) TextButton(onClick = model::cancel) { Text("Cancel") }
                     }
                 }
-                listOf(FileAction.Copy, FileAction.Move, FileAction.Rename, FileAction.Delete).forEach { action ->
-                    TextButton(onClick = { openRequest(action) }, enabled = idle && action.available(selected),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {
-                        Text(action.label, maxLines = 1)
+
+                Row(
+                    Modifier.fillMaxWidth().height(if (dual) 45.dp else 49.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!compactBar) {
+                        Text(folderName(pane.directory),
+                            Modifier.widthIn(max = 120.dp).padding(start = 4.dp, end = 5.dp),
+                            color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (selected.isNotEmpty()) GlyphButton(Icons.Default.Close, "Clear selection") {
+                            model.clearSelection(active)
+                        }
                     }
-                }
-                Box {
-                    TextButton(onClick = { menu = Menu.Tools }, enabled = idle && selected.isNotEmpty(),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) { Text("Tools") }
-                    DropdownMenu(menu == Menu.Tools, { menu = null }) {
-                        FileMenuItems(selected, idle, { menu = null }, preview = { preview = it },
-                            open = ::open, folder = { openFolder(active, it) }, request = ::openRequest)
+                    listOf(FileAction.Copy, FileAction.Move, FileAction.Rename, FileAction.Delete).forEach { action ->
+                        TextButton(onClick = { openRequest(action) }, enabled = idle && action.available(selected),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {
+                            Text(action.label, maxLines = 1)
+                        }
+                    }
+                    Box {
+                        TextButton(onClick = { menu = Menu.Tools }, enabled = idle && selected.isNotEmpty(),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) { Text("Tools") }
+                        DropdownMenu(menu == Menu.Tools, { menu = null }) {
+                            FileMenuItems(selected, idle, { menu = null }, getInfo = {
+                                model.fileInfo = FileInfoTarget(active, pane.directory, selected, selected.first().path)
+                            },
+                                open = ::open, folder = { openFolder(active, it) }, request = ::openRequest)
+                        }
                     }
                 }
             }
+            SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp))
         }
-        SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp))
     }
 
     searchSide?.let { side ->
@@ -455,9 +463,6 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
 
     request?.let { operation ->
         OperationDialog(operation, model, onClose = { request = null })
-    }
-    preview?.let { entry ->
-        PreviewDialog(entry, { preview = null }, { open(entry.entry, false) }, { open(entry.entry, true) })
     }
     model.checksum?.let { (name, sum) -> ChecksumDialog(name, sum, model::dismissChecksum) }
 }
@@ -508,23 +513,16 @@ private fun FileMenuItems(
     entries: List<FileEntry>,
     idle: Boolean,
     close: () -> Unit,
-    preview: (ReadyPreview) -> Unit,
+    getInfo: () -> Unit,
     open: (FileEntry, Boolean) -> Unit,
     folder: (FileEntry) -> Unit,
     request: (FileAction) -> Unit,
 ) {
     val single = entries.singleOrNull()
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
-    val ready by produceState<ReadyPreview?>(null, single) {
-        value = single?.let { loadPreview(it) }
-    }
-
+    DropdownMenuItem(text = { Text("Get Info") }, onClick = { close(); getInfo() })
     if (single?.directory == true && single.accessible) {
         DropdownMenuItem(text = { Text("Open folder") }, onClick = { close(); folder(single) })
-    }
-    val content = ready?.takeIf { it.entry == single }
-    if (content != null) {
-        DropdownMenuItem(text = { Text("Preview") }, onClick = { close(); preview(content) })
     }
     if (single?.regular == true && single.accessible) {
         DropdownMenuItem(text = { Text("Open with") }, onClick = { close(); open(single, false) })
@@ -544,11 +542,9 @@ private fun FileMenuItems(
         })
     }
     HorizontalDivider()
-    listOf(FileAction.Copy, FileAction.Move, FileAction.Rename, FileAction.Delete, FileAction.Compress,
-        FileAction.Extract, FileAction.Split, FileAction.Join, FileAction.Details, FileAction.Checksum)
-        .filter { it.available(entries) }.forEach { action ->
-            DropdownMenuItem(text = { Text(action.label) }, enabled = idle, onClick = { close(); request(action) })
-        }
+    infoFileActions.filter { it.available(entries) }.forEach { action ->
+        DropdownMenuItem(text = { Text(action.label) }, enabled = idle, onClick = { close(); request(action) })
+    }
 }
 
 @Composable
@@ -582,7 +578,7 @@ private fun FilePane(
     sort: (SortBy) -> Unit,
     toggle: (FileEntry) -> Unit,
     openFolder: (FileEntry) -> Unit,
-    contextMenu: @Composable (FileEntry, () -> Unit) -> Unit,
+    getInfo: (List<FileEntry>, FileEntry) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val visible = remember(pane.entries, pane.query, pane.sort, pane.descending, hidden) { pane.visible(hidden) }
@@ -651,7 +647,12 @@ private fun FilePane(
                             EntryRow(entry, entry.path in selectedPaths, pane.sort == SortBy.Modified, dense,
                                 striped = index % 2 == 1,
                                 openFolder = { openFolder(entry) }, toggle = { toggle(entry) },
-                                contextMenu = { close -> contextMenu(entry, close) })
+                                getInfo = {
+                                    val entries = if (entry.path in selectedPaths) {
+                                        visible.filter { it.path in selectedPaths }
+                                    } else listOf(entry)
+                                    getInfo(entries, entry)
+                                })
                         }
                     }
                 }
@@ -691,10 +692,9 @@ private fun FilePane(
 @Composable
 private fun EntryRow(
     entry: FileEntry, selected: Boolean, byDate: Boolean, dense: Boolean, striped: Boolean,
-    openFolder: () -> Unit, toggle: () -> Unit, contextMenu: @Composable (() -> Unit) -> Unit,
+    openFolder: () -> Unit, toggle: () -> Unit, getInfo: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    var showingMenu by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
     val color = when {
         entry.directory -> colors.primary
@@ -721,9 +721,9 @@ private fun EntryRow(
                     onClickLabel = if (selected) "Clear selection" else "Select",
                     onLongClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        showingMenu = true
+                        getInfo()
                     },
-                    onLongClickLabel = "File actions",
+                    onLongClickLabel = "Get Info",
                     role = Role.Checkbox,
                 )
                 .padding(end = 6.dp),
@@ -762,9 +762,6 @@ private fun EntryRow(
                 }
                 else -> Spacer(Modifier.width(rowHeight))
             }
-        }
-        DropdownMenu(showingMenu, { showingMenu = false }) {
-            contextMenu { showingMenu = false }
         }
     }
 }

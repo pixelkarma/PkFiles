@@ -9,31 +9,6 @@ import android.graphics.pdf.PdfRenderer
 import android.media.ThumbnailUtils
 import android.os.ParcelFileDescriptor
 import android.util.Size
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.createBitmap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -47,15 +22,16 @@ import java.util.zip.ZipFile
 internal sealed interface Preview {
     data class Picture(val image: Bitmap, val note: String? = null) : Preview
     data class TextFile(val text: String, val note: String? = null) : Preview
+    data object TextTooLarge : Preview
 }
 
-internal data class ReadyPreview(val entry: FileEntry, val content: Preview)
+internal const val MAX_TEXT_PREVIEW_BYTES = 32 * 1024
 
-internal suspend fun loadPreview(entry: FileEntry): ReadyPreview? {
+internal suspend fun loadPreview(entry: FileEntry): Preview? {
     if (!entry.regular || !entry.accessible) return null
     return withContext(Dispatchers.IO) {
         try {
-            readPreview(entry)?.let { ReadyPreview(entry, it) }
+            readPreview(entry)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -64,51 +40,17 @@ internal suspend fun loadPreview(entry: FileEntry): ReadyPreview? {
     }
 }
 
-@Composable
-internal fun PreviewDialog(preview: ReadyPreview, close: () -> Unit, open: () -> Unit, share: () -> Unit) {
-    val entry = preview.entry
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            modifier = Modifier.padding(16.dp).sizeIn(maxWidth = 560.dp).fillMaxWidth(),
-            shape = MaterialTheme.shapes.large,
-            tonalElevation = 4.dp,
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(entry.name, style = MaterialTheme.typography.titleMedium, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis)
-                Text("${formatBytes(entry.size)}  ·  ${mimeType(entry.name)}",
-                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                HorizontalDivider()
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                    when (val content = preview.content) {
-                        is Preview.Picture -> {
-                            Image(content.image.asImageBitmap(), entry.name,
-                                Modifier.fillMaxWidth().heightIn(max = 260.dp), contentScale = ContentScale.Fit)
-                            content.note?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
-                        }
-                        is Preview.TextFile -> {
-                            Text(content.text.ifEmpty { "Empty file" },
-                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                softWrap = false)
-                            content.note?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = close) { Text("Close") }
-                    TextButton(onClick = share) { Text("Share") }
-                    TextButton(onClick = open) { Text("Open with") }
-                }
-            }
-        }
-    }
-}
-
 private fun readPreview(entry: FileEntry): Preview? {
     val file = entry.path.toFile()
     val mime = mimeType(entry.name)
-    val data = Files.newInputStream(entry.path).use { input -> input.readPrefix(32_768 + 1) }
+    if (!Files.isRegularFile(entry.path)) return null
+    val size = Files.size(entry.path)
+    val knownText = mime.startsWith("text/") || mime in setOf("application/json", "application/xml")
+    if (size > MAX_TEXT_PREVIEW_BYTES && knownText) return Preview.TextTooLarge
+
+    // Large files only need a signature check for formats with specialized previews.
+    val limit = if (size > MAX_TEXT_PREVIEW_BYTES) 12 else MAX_TEXT_PREVIEW_BYTES + 1
+    val data = Files.newInputStream(entry.path).use { input -> input.readPrefix(limit) }
     val header = data.take(12).map { it.toInt() and 0xff }
     val imageHeader = header.take(3) == listOf(255, 216, 255) ||
         header.take(4) == listOf(137, 80, 78, 71) || data.hasPrefix("GIF8") ||
@@ -151,15 +93,13 @@ private fun readPreview(entry: FileEntry): Preview? {
             return Preview.TextFile(listing, if (zip.size() > 80) "Showing 80 of ${zip.size()} entries." else null)
         }
     }
-    val truncated = data.size > 32_768
-    val length = minOf(data.size, 32_768)
-    val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-    val chars = java.nio.CharBuffer.allocate(length)
-    val result = decoder.decode(ByteBuffer.wrap(data, 0, length), chars, !truncated)
-    chars.flip()
-    val text = chars.toString().removePrefix("\uFEFF")
-    if (!result.isError && text.none { it.isISOControl() && it !in "\n\r\t\u000C" }) {
-        return Preview.TextFile(text, if (truncated) "Showing the first 32 KiB." else null)
+    if (size > MAX_TEXT_PREVIEW_BYTES || data.size > MAX_TEXT_PREVIEW_BYTES) {
+        return if (knownText) Preview.TextTooLarge else null
+    }
+    val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+        .decode(ByteBuffer.wrap(data)).toString().removePrefix("\uFEFF")
+    if (text.none { it.isISOControl() && it !in "\n\r\t\u000C" }) {
+        return Preview.TextFile(text)
     }
     return null
 }
