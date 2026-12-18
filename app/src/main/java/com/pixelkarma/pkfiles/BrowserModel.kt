@@ -63,13 +63,20 @@ internal data class Pane(
     val skipped: Int = 0,
 ) {
     val fileBytes: Long?
-        get() {
-            var bytes: Long? = null
-            for (entry in entries) {
-                if (entry.regular && !entry.symbolicLink) bytes = (bytes ?: 0L) + entry.size
+        get() = sumFileBytes()
+
+    val selectedFileBytes: Long
+        get() = sumFileBytes(selected) ?: 0L
+
+    private fun sumFileBytes(paths: Set<Path>? = null): Long? {
+        var bytes: Long? = null
+        for (entry in entries) {
+            if (entry.regular && !entry.symbolicLink && (paths == null || entry.path in paths)) {
+                bytes = (bytes ?: 0L) + entry.size
             }
-            return bytes
         }
+        return bytes
+    }
 
     fun togglingSelection(path: Path): Pane {
         val updated = selected.toMutableSet()

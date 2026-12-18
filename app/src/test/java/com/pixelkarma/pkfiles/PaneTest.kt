@@ -58,4 +58,18 @@ class PaneTest {
         assertNull(Pane(directory = folder, entries = listOf(subfolder)).fileBytes)
         assertEquals(0L, Pane(directory = folder, entries = listOf(subfolder, emptyFile)).fileBytes)
     }
+
+    @Test fun selectedBytesCountOnlySelectedDirectFiles() {
+        val folder = Paths.get("/storage/fixtures")
+        val first = FileEntry(folder.resolve("first.txt"), false, true, false, 18, 0, true)
+        val second = FileEntry(folder.resolve(".settings"), false, true, false, 12, 0, true)
+        val subfolder = FileEntry(folder.resolve("child"), true, false, false, 2048, 0, true)
+        val link = FileEntry(folder.resolve("alias"), false, true, true, 5, 0, true)
+        val pane = Pane(directory = folder, entries = listOf(first, second, subfolder, link),
+            selected = setOf(first.path, subfolder.path, link.path))
+
+        assertEquals(18L, pane.selectedFileBytes)
+        assertEquals(30L, pane.fileBytes)
+        assertEquals(0L, pane.togglingSelection(first.path).selectedFileBytes)
+    }
 }

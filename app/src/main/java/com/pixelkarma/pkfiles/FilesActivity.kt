@@ -54,7 +54,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -99,6 +98,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
@@ -287,6 +287,10 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
         val compactBar = maxWidth < 460.dp
         val inlineLocations = dual && maxWidth >= 700.dp
         val shortcuts = model.shortcuts
+        val openShortcut: (Shortcut) -> Unit = { shortcut ->
+            feedback()
+            if (pane.directory != shortcut.path) model.go(active, shortcut.path)
+        }
         Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
             Row(Modifier.fillMaxWidth().height(if (dual) 46.dp else 50.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box {
@@ -302,15 +306,7 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
                     }
                 }
                 if (inlineLocations && shortcuts.isNotEmpty()) {
-                    Row(Modifier.weight(1f).padding(horizontal = 9.dp).horizontalScroll(rememberScrollState())) {
-                        shortcuts.forEach { shortcut ->
-                            TextButton(onClick = { feedback(); model.go(active, shortcut.path) },
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 9.dp)) {
-                                Text(shortcut.title, color = if (pane.directory == shortcut.path) colors.primary else colors.onSurfaceVariant,
-                                    maxLines = 1)
-                            }
-                        }
-                    }
+                    ShortcutButtons(shortcuts, openShortcut, Modifier.weight(1f).padding(horizontal = 9.dp))
                 } else Spacer(Modifier.weight(1f))
                 if (!model.hasAccess) GlyphButton(Icons.Default.Lock, "Enable all-files access", onClick = requestAccess)
                 GlyphButton(
@@ -348,33 +344,19 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
             }
 
             if (!inlineLocations && shortcuts.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    shortcuts.forEach { place ->
-                        FilterChip(
-                            selected = pane.directory == place.path, onClick = { feedback(); model.go(active, place.path) },
-                            label = { Text(place.title, maxLines = 1) },
-                        )
-                    }
-                }
+                ShortcutButtons(shortcuts, openShortcut, Modifier.fillMaxWidth())
             }
 
             if (!dual) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Side.entries.forEach { side ->
                         val path = model.pane(side).directory
-                        val name = folderName(path)
-                        val current = side == active
-                        Surface(
-                            modifier = Modifier.weight(1f).semantics { this.selected = current },
+                        NavigationButton(
+                            label = folderName(path),
                             onClick = { feedback(); model.focus(side) },
-                            color = if (current) colors.primaryContainer else colors.surfaceVariant, shape = RoundedCornerShape(7.dp),
-                        ) {
-                            Text(name,
-                                Modifier.padding(horizontal = 9.dp, vertical = 8.dp), maxLines = 1,
-                                overflow = TextOverflow.Ellipsis, color = if (current) colors.primary else colors.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelMedium)
-                        }
+                            modifier = Modifier.weight(1f),
+                            selected = side == active,
+                        )
                     }
                 }
             }
@@ -424,9 +406,9 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
                 horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (!compactBar) {
-                    Text(if (selected.isEmpty()) folderName(pane.directory) else "${selected.size} selected",
+                    Text(folderName(pane.directory),
                         Modifier.widthIn(max = 120.dp).padding(start = 4.dp, end = 5.dp),
-                        color = if (selected.isEmpty()) colors.onSurfaceVariant else colors.primary,
+                        color = colors.onSurfaceVariant,
                         style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (selected.isNotEmpty()) GlyphButton(Icons.Default.Close, "Clear selection") {
                         model.clearSelection(active)
@@ -478,6 +460,47 @@ private fun BrowserScreen(model: BrowserModel, requestAccess: () -> Unit, openSe
         PreviewDialog(entry, { preview = null }, { open(entry.entry, false) }, { open(entry.entry, true) })
     }
     model.checksum?.let { (name, sum) -> ChecksumDialog(name, sum, model::dismissChecksum) }
+}
+
+@Composable
+private fun ShortcutButtons(shortcuts: List<Shortcut>, open: (Shortcut) -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        shortcuts.forEach { shortcut ->
+            NavigationButton(shortcut.title, onClick = { open(shortcut) })
+        }
+    }
+}
+
+@Composable
+private fun NavigationButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    selected: Boolean? = null,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = modifier.semantics {
+            role = if (selected == null) Role.Button else Role.Tab
+            if (selected != null) this.selected = selected
+        },
+        color = if (selected == true) colors.primaryContainer else colors.surfaceVariant,
+        contentColor = if (selected == true) colors.primary else colors.onSurfaceVariant,
+        shape = RoundedCornerShape(7.dp),
+    ) {
+        Text(
+            label,
+            Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.labelMedium,
+        )
+    }
 }
 
 @Composable
@@ -565,6 +588,7 @@ private fun FilePane(
     val visible = remember(pane.entries, pane.query, pane.sort, pane.descending, hidden) { pane.visible(hidden) }
     val selectedPaths by rememberUpdatedState(pane.selected)
     val fileBytes = remember(pane.entries) { pane.fileBytes }
+    val selectedBytes = remember(pane.entries, pane.selected) { pane.selectedFileBytes }
     var sorting by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(10.dp)
     Surface(modifier.border(1.dp, if (active) colors.primary.copy(alpha = .58f) else colors.outlineVariant, shape),
@@ -635,21 +659,29 @@ private fun FilePane(
             HorizontalDivider(color = colors.outlineVariant)
             val skipped = if (pane.skipped == 0) "" else " · ${pane.skipped} unavailable"
             val itemLabel = if (pane.query.isBlank()) "items" else "matches"
-            val summary = if (pane.selected.isEmpty()) "${visible.size} $itemLabel$skipped"
-                else "${pane.selected.size} selected / ${visible.size}$skipped"
+            val hasSelection = pane.selected.isNotEmpty()
+            val summary = if (hasSelection) "${pane.selected.size} / ${visible.size}"
+                else "${visible.size} $itemLabel$skipped"
             Row(
                 Modifier.fillMaxWidth().background(colors.surfaceVariant).clickable(onClick = focus)
                     .padding(horizontal = 10.dp, vertical = if (dense) 4.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(summary, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = if (pane.selected.isEmpty()) colors.onSurfaceVariant else colors.primary, style = MaterialTheme.typography.labelSmall)
+                Text(summary, Modifier.weight(1f).semantics {
+                    if (hasSelection) contentDescription = "${pane.selected.size} of ${visible.size} selected"
+                }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = if (hasSelection) colors.primary else colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 if (pane.error == null && fileBytes != null) {
                     val total = formatBytes(fileBytes)
-                    Text(total, color = colors.onSurface, maxLines = 1,
+                    val selectedSize = formatBytes(selectedBytes)
+                    val sizes = if (hasSelection) "$selectedSize / $total" else total
+                    Text(sizes, color = colors.onSurface, maxLines = 1,
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                         modifier = Modifier.padding(start = 8.dp)
-                            .semantics { contentDescription = "Folder file total $total" })
+                            .semantics {
+                                contentDescription = if (hasSelection) "$selectedSize selected of $total in this folder"
+                                    else "Folder file total $total"
+                            })
                 }
             }
         }
