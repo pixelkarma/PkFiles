@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">PkFiles</string>
+    <style name="Theme.PkFiles" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#101614</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>
