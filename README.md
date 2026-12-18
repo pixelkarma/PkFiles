@@ -34,3 +34,11 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 Run a focused check with `./gradlew :app:testDebugUnitTest --tests '*FileOperationsTest'`. The host tests use temporary fixtures for transfer, cancellation, rename, archive round trips, archive paths, split/join and integrity checks. Android lint writes its HTML report to `app/build/reports/lint-results-debug.html`. The root `VERSION` uses the same major, minor and patch encoding as PkLauncher.
+
+## Publish a GitHub release
+
+Install GitHub CLI and sign in with `gh auth login`. Commit your changes, then run `./release.sh` from a clean checkout. The script increments the patch version in `VERSION`, runs the Android tests and lint, builds the APK, and pushes a release commit and annotated tag to `origin`. It uploads the APK and its SHA-256 checksum to a draft before publishing it as the latest release.
+
+After GitHub confirms the new release and both assets, the script deletes older published stable releases with lower numeric versions. It keeps their Git tags, along with drafts, prereleases, and releases with custom tag names. If publishing or cleanup is interrupted, run `./release.sh --resume` from the release commit.
+
+The APK uses Android's local debug signing key, following Nearby's test-release workflow. Keep using the same keystore for every published APK so Android can install future releases as updates.
